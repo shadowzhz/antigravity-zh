@@ -1,4 +1,4 @@
-# Antigravity 中文汉化与实时指标
+# Antigravity 中文汉化、实时指标与阅读主题
 
 <p align="center">
   <a href="https://github.com/shadowzhz/antigravity-zh/actions/workflows/tests.yml"><img src="https://github.com/shadowzhz/antigravity-zh/actions/workflows/tests.yml/badge.svg" alt="Tests"></a>
@@ -7,8 +7,8 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green.svg" alt="License: MIT"></a>
 </p>
 
-> **为 Google Antigravity 桌面客户端（Agent Manager）提供简体中文汉化和可选实时会话指标。**
-> 保留原生主题与字体。纯 Python 标准库安装，无需额外 Node.js / npm；支持词典热更新、安全备份和完整还原。
+> **为 Google Antigravity 桌面客户端（Agent Manager）提供简体中文汉化、实时会话指标和可选阅读主题。**
+> 默认使用原生外观。纯 Python 标准库安装，无需额外 Node.js / npm；支持词典热更新、安全备份和完整还原。
 
 ---
 
@@ -19,7 +19,8 @@
   - **代码与终端隔离**：自动跳过 `<pre>`、`<code>`、终端模拟器（`.xterm`）、代码 Diff 视图及用户输入区域。
   - **全小写实体免伤**：首创孤立小写词保护机制，项目名（如 `project`）、目录名（如 `workspace`）、变量名及 Shell 命令保持英文原貌，杜绝误伤。
   - **AI 思考与指令保护**：模型思考链（Chain of Thought）、工具调用摘要及 `/` 快捷指令原生呈现。
-- 📊 **实时会话指标胶囊（`--metrics`）**：显示生成速度、首字耗时与输出量；点击胶囊可查看或收起上下文参考水位、缓存、思考/正文输出、本轮与会话累计统计。直接使用客户端内置 SQLite，无需单独安装 Node.js 或守护服务。
+- 📊 **实时会话指标胶囊（`--metrics`）**：显示生成速度、首字耗时、输出量与上下文占比；点击胶囊可查看真实模型上下文上限、配额余量与重置时间、缓存命中、思考/正文输出、本轮与会话累计统计，并在请求失败时进行错误归因（如上下文超限、额度耗尽、429 限流、超时断连等）。直接使用客户端内置 SQLite 与同源 LanguageServer RPC，无需单独安装 Node.js 或守护服务。
+- **阅读主题（`--reading-theme`）**采用暖灰或蓝灰配色，提亮侧栏及对话步骤文字，并把聊天正文的默认字号和行高调到 16 px 和 28 px。
 - 🌐 **深度本地化覆盖**：内置 **6,500+ 条** 词条，覆盖 Knowledge Work 知识工作模式、主界面、偏好设置、原生系统菜单、托盘及启动向导；已在 Linux Antigravity **2.31.0** 验证汉化、外观设置与实时指标。
 - 🔄 **词典即时热重载**：支持用户自定义扩展词典，编辑保存即可即时生效，无需重启客户端。
 - 🔒 **安全事务与无损还原**：成套备份 `app.asar` 与 `unpacked` 资源，具备 SHA256 完整性校验、原子回滚机制与文件锁，随时一键还原官方原版。
@@ -42,13 +43,13 @@ cd antigravity-zh
 ### 2. 一键安装
 
 ```bash
-python3 install.py
+python main.py
 ```
-> **Windows 用户**：若未配置 `python3` 别名，请使用 `py -3 install.py` 或 `python install.py`。
+默认同时启用汉化、实时指标和蓝灰阅读主题。Windows 上也可以使用 `py -3 main.py`。
 
 若客户端位于非默认路径，使用 `--asar` 手动指定目标文件：
 ```bash
-python3 install.py --asar "/path/to/resources/app.asar"
+python main.py --asar "/path/to/resources/app.asar"
 ```
 
 安装完成后，直接启动 Antigravity 即可看到中文界面。
@@ -59,25 +60,37 @@ python3 install.py --asar "/path/to/resources/app.asar"
 
 | 操作 | 命令 | 说明 |
 | :--- | :--- | :--- |
-| **安装 / 更新** | `python3 install.py` | 注入最新汉化补丁（自动备份原版） |
+| **安装 / 更新** | `python main.py` | 启用汉化、实时指标和蓝灰阅读主题 |
+| **仅汉化** | `python3 install.py` | 注入最新汉化补丁（自动备份原版） |
 | **汉化 + 实时指标** | `python3 install.py --metrics` | 启用汉化与指标胶囊，不修改主题或字体 |
+| **汉化 + 指标 + 暖灰主题** | `python3 install.py --metrics --reading-theme warm` | 可将 `warm` 改为 `slate` 切换蓝灰主题 |
 | **查看状态** | `python3 install.py --status` | 检查汉化标记、文件大小与 SHA256 校验信息 |
-| **一键还原** | `python3 install.py --restore` | 完整还原为官方原版，保留用户自定义词典 |
+| **一键还原** | `python3 install.py --restore` | 恢复当前版本的官方 ASAR 及外置资源，保留用户词典 |
 | **修复权限** | `python3 install.py --repair-acl` | Windows：修复被破坏的 `app.asar` 文件权限（需管理员） |
 
 > *注：若安装时指定了自定义 `--asar` 路径，执行 `--status` 或 `--restore` 时需传入相同的 `--asar` 参数。*
 
+官方更新后，若当前版本尚未打补丁，`--restore` 会直接退出。还原已打补丁的版本时，安装器会核对备份版本及包内和外置文件的 SHA256。
+检测到旧格式汉化补丁，或原版备份缺少所需的 `unpacked` 文件时，请先通过官方安装包恢复原版客户端。
+
 ### 实时指标胶囊
 
-旧版 `--theme` 和 `--install-fonts` 已移除。升级时运行 `python3 install.py --metrics` 即可替换旧主题引擎；已有字体和用户 `custom.css` 不会被删除，但不再由补丁安装或加载。
-
 - 需要客户端 Electron 内置 `node:sqlite`。安装器仍只需要 Python；若客户端过旧缺少该接口，胶囊会提示升级，不影响客户端启动。
-- 打开已有生成记录的会话后显示；首页、空会话或没有有效用量记录时隐藏。
-- 窗口可见时每 2.5 秒检查当前会话。数据来自已写入数据库的调用元数据，并非逐 Token 实时采样。
-- 仅只读访问 `~/.gemini/antigravity/conversations/<会话ID>.db`；Insiders 使用 `~/.gemini/antigravity-insiders/conversations/`。不修改会话数据库，不向外发送指标。
-- 固定显示在模型选择器同侧；点击胶囊（或聚焦后按 Enter/空格）可展开或收起详情，按 Escape 或点击外部关闭。
-- **256k 是参考容量，不是自动识别的模型上限或压缩阈值**。本轮统计沿用上游的规划步数与有效调用尾部匹配方式，缺失用量记录时不能保证逐步精确对应。
-- 重新执行不带 `--metrics` 的 `python3 install.py` 会移除指标模块、保留汉化；`--restore` 仍完整还原官方包。
+- 打开已有生成记录的会话后显示；首页或没有任何调用记录且未出现请求错误时隐藏。
+- 窗口可见时每 2.5 秒刷新当前会话。后台线程读取本地会话数据库，同源 LanguageServer RPC 补充真实模型上下文上限（`maxContextTokens`）、配额状态与请求错误诊断。本地读取失败时，胶囊仍会显示 RPC 可用的指标，详细原因可在浮层查看。
+- 仅只读访问 `~/.gemini/antigravity/conversations/<会话ID>.db`（Insiders 使用 `~/.gemini/antigravity-insiders/conversations/`），同源 RPC 仅与本机客户端语言服务通信，不修改会话数据库，也不向外部第三方发送指标。
+- 固定显示在模型选择器同侧；接近或超过上下文上限（75% 警告、90% 危险）或请求异常时自动着色提示。点击胶囊（或聚焦后按 Enter/空格）可展开或收起详情，按 Escape 或点击外部关闭。
+- 模型配额耗尽、429 限流、网络超时或服务不可用等非超限失败时，胶囊与浮层会保留最近一次有效上下文读数。切换模型后会按新模型的上限计算占比，上限未知时只显示 token 数。SSH 远程会话无本地数据库时，可通过 RPC 展示上下文占比、会话统计和尾部请求错误。使用本地数据库时，还会根据调用关联的步骤索引统计本轮用量。
+- 每次安装时按需传入 `--metrics`。只使用阅读主题时，可以省略该参数。
+
+### 阅读主题
+
+- `warm` 的浅色是暖纸色，深色是暖炭灰。 `slate` 的浅色和深色均为低饱和蓝灰。
+- 安装后，在 Antigravity「设置 → 外观」切换浅色、深色或跟随系统，阅读主题会随之切换。Windows 对比度主题启动强制颜色时，由系统负责配色。
+- 正文的段落、列表和引用在宽窗口中约束行宽，表格和代码块沿用客户端布局。主题使用客户端已选字体。
+- 改选另一套配色时重新运行安装命令。恢复原生外观并继续使用指标时运行 `python3 install.py --metrics`。查看当前安装的主题可用 `python3 install.py --status`。
+
+配色和排版参考了社区方案中的暖浅色与暖深色、分层界面颜色、正文独立排版，以及 W3C 的文字对比度和行宽指南。样式由本项目实现，通过现有安装器注入。 [船板主题](https://github.com/Anarcadia/chuanban-antigravity-theme-patch) · [Claudized](https://github.com/AlexByoung/Claudized-Antigravity) · [Antigravity Theme](https://github.com/AreSet01/antigravity-theme) · [Antigravity Plus](https://github.com/abbasnaqdi/antigravity-plus) · [Catppuccin 样式指南](https://github.com/catppuccin/catppuccin/blob/main/docs/style-guide.md) · [W3C 对比度指南](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html) · [W3C 视觉呈现指南](https://www.w3.org/WAI/WCAG22/Understanding/visual-presentation)
 
 ---
 
@@ -95,7 +108,7 @@ python3 install.py --asar "/path/to/resources/app.asar"
     "New conversation": "开启新对话"
   }
   ```
-- **即时热生效**：编辑并保存该文件后，运行中的客户端会自动重载新词条并局部刷新，**无需重启客户端**。
+- **即时热生效**：词典由客户端主进程读取，编辑保存后会自动重载并局部刷新，**无需重启客户端**。
 
 ---
 
@@ -115,9 +128,10 @@ python3 install.py --asar "/path/to/resources/app.asar"
 
 ```text
 antigravity-zh/
-├── install.py         # 汉化安装器主入口（路径自发现、事务备份、无损还原与签名维护）
+├── main.py            # 默认启用汉化、实时指标和蓝灰阅读主题
+├── install.py         # 安装、状态检查和还原
 ├── asar.py            # 纯 Python 实现的轻量级 ASAR 打包/解包与流式补丁引擎
-├── dicts/             # 翻译引擎、词库及独立指标采集/显示模块
+├── dicts/             # 翻译引擎、词库、指标模块与阅读主题
 ├── tests/             # ASAR 读写、事务回滚、翻译与指标测试
 └── LICENSE            # MIT 开源许可证
 ```
@@ -132,7 +146,7 @@ antigravity-zh/
 官方升级会直接覆盖 `app.asar`。在更新本项目后重新运行安装即可：
 ```bash
 git pull
-python3 install.py
+python main.py
 ```
 已有的自定义用户词典（`~/.antigravity-zh/zh-CN.json`）会被完整保留，不会受影响。
 </details>

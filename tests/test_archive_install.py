@@ -22,9 +22,11 @@ def make_archive(root, version='v1'):
     resources = root / 'resources'
     resources.mkdir(parents=True)
     files = {
+        'package.json': json.dumps({'version': version}),
         'dist/preload.js': 'globalThis.fixture = %s;\n' % json.dumps(version),
         'dist/main.js': 'globalThis.fixtureMain = %s;\n' % json.dumps(version),
         'dist/ideInstall/wizardPreload.js': 'globalThis.wizard = true;\n',
+        'dist/loadingOverlay.js': 'module.exports = "<svg></svg>";\n',
         'dist/native/helper.bin': 'native-' + version,
         'node_modules/chrome-devtools-mcp/helper': '#!/bin/sh\necho ' + version,
         'packed.txt': 'packed-' + version,
@@ -157,10 +159,10 @@ class InstallTests(unittest.TestCase):
             self.addCleanup(patcher.__exit__, None, None, None)
 
     def run_install(self):
-        install.cmd_install(str(self.archive), str(self.archive.parent))
+        install.cmd_install(str(self.archive))
 
     def run_restore(self):
-        install.cmd_restore(str(self.archive), str(self.archive.parent))
+        install.cmd_restore(str(self.archive))
 
     def test_install_repeat_restore_complete_pair(self):
         original = self.archive.read_bytes()
@@ -168,6 +170,7 @@ class InstallTests(unittest.TestCase):
         payloads = {rel: asar.read_file(self.archive, rel) for rel in entries}
         self.run_install()
         first = self.archive.read_bytes()
+        self.assertEqual(asar.read_file(self.archive, 'dist/loadingOverlay.js'), payloads['dist/loadingOverlay.js'])
         self.run_install()
         self.assertEqual(first, self.archive.read_bytes())
         self.assertEqual(original, Path(str(self.archive) + '.bak').read_bytes())
@@ -179,6 +182,36 @@ class InstallTests(unittest.TestCase):
         for rel, data in payloads.items():
             self.assertEqual(asar.read_file(self.archive, rel), data)
         self.assertFalse(Path(str(self.archive) + '.agzh.lock').exists())
+
+    def test_builds_and_validates_the_patched_archive_in_the_target_staging_directory(self):
+        built = []
+        repack = asar.repack_patched
+
+        def repack_in_stage(source, overlay, destination, *args, **kwargs):
+            staged = Path(destination)
+            self.assertEqual(staged.parent.parent, self.archive.parent)
+            self.assertTrue(staged.parent.name.startswith('.agzh_stage_'))
+            built.append(staged)
+            return repack(source, overlay, destination, *args, **kwargs)
+
+        with patch.object(asar, 'repack_patched', side_effect=repack_in_stage), \
+                patch.object(install.shutil, 'copy2', wraps=shutil.copy2) as copy, \
+                patch.object(asar, 'validate_archive', wraps=asar.validate_archive) as validate:
+            self.run_install()
+        self.assertEqual(len(built), 1)
+        self.assertFalse(any(Path(call.args[0]) == built[0] for call in copy.call_args_list))
+        self.assertEqual([call.kwargs for call in validate.call_args_list
+                          if Path(call.args[0]) == built[0]], [{}])
+        self.assertFalse(built[0].parent.exists())
+
+    def test_install_checks_for_client_restart_after_building_the_staged_archive(self):
+        original = self.archive.read_bytes()
+        with patch.object(install, 'check_app_running', side_effect=[False, True]):
+            with self.assertRaisesRegex(RuntimeError, '正在运行'):
+                self.run_install()
+        self.assertEqual(self.archive.read_bytes(), original)
+        self.assertEqual(asar.read_file(self.archive, 'dist/native/helper.bin'), b'native-v1')
+        self.assertEqual(list(self.archive.parent.glob('.agzh_stage_*')), [])
 
     def test_custom_dictionary_is_preserved(self):
         ext = self.home / '.antigravity-zh/zh-CN.json'
@@ -198,20 +231,20 @@ class InstallTests(unittest.TestCase):
                 self.run_restore()
         self.assertFalse(Path(str(self.archive) + '.agzh.lock').exists())
 
-    def test_legacy_backup_migrates_only_matching_sidecars(self):
-        shutil.copy2(self.archive, str(self.archive) + '.bak')
-        self.run_restore()
-        self.assertTrue(Path(str(self.archive) + '.bak.unpacked/dist/native/helper.bin').exists())
-
-    def test_legacy_backup_rejects_same_size_wrong_sidecar(self):
-        shutil.copy2(self.archive, str(self.archive) + '.bak')
-        sidecar = Path(str(self.archive) + '.unpacked/dist/native/helper.bin')
-        sidecar.write_bytes(b'x' * sidecar.stat().st_size)
+    def test_install_and_restore_require_complete_backup(self):
+        self.run_install()
+        backup = Path(str(self.archive) + '.bak')
+        backup_unpacked = Path(str(backup) + '.unpacked')
+        original_backup = backup.read_bytes()
+        backup_unpacked.rename(self.root / 'detached-unpacked')
         before = self.archive.read_bytes()
-        with self.assertRaisesRegex(ValueError, '校验失败'):
-            self.run_restore()
+        for action in (self.run_install, self.run_restore):
+            with self.subTest(action=action.__name__):
+                with self.assertRaisesRegex(FileNotFoundError, '缺少 unpacked 文件'):
+                    action()
         self.assertEqual(before, self.archive.read_bytes())
-        self.assertFalse(Path(str(self.archive) + '.bak.unpacked').exists())
+        self.assertEqual(backup.read_bytes(), original_backup)
+        self.assertFalse(backup_unpacked.exists())
 
     def test_vendor_update_with_older_mtime_gets_current_backup(self):
         self.run_install()
@@ -224,15 +257,97 @@ class InstallTests(unittest.TestCase):
         self.run_restore()
         self.assertEqual(asar.read_file(self.archive, 'dist/native/helper.bin'), b'native-v2')
 
-    def test_patch_upgrades_legacy_marker_and_is_idempotent(self):
-        preload = self.root / 'legacy.js'
-        preload.write_text('globalThis.original = true;\n' + install.LEGACY_ENGINE_START_MARKER + '\n};})();\n')
-        install.patch_file(str(preload), {'Settings': '设置'})
-        first = preload.read_bytes()
-        install.patch_file(str(preload), {'Settings': '设置'})
-        self.assertEqual(first, preload.read_bytes())
-        self.assertTrue(preload.read_text(encoding='utf-8').startswith('globalThis.original = true;'))
-        self.assertNotIn(install.LEGACY_ENGINE_START_MARKER, preload.read_text(encoding='utf-8'))
+    def test_restore_keeps_vendor_update_and_rejects_mismatched_patched_version(self):
+        self.run_install()
+        newer = make_archive(self.root / 'vendor', 'v2')
+        install._replace_archive(str(newer), str(self.archive))
+        expected = self.archive.read_bytes()
+        self.run_restore()
+        self.assertEqual(self.archive.read_bytes(), expected)
+        target = self.root / 'overlay'
+        asar.extract_files(self.archive, target, ('dist/preload.js',))
+        install.patch_file(str(target / 'dist/preload.js'), {'Settings': 'settings'})
+        patched = self.root / 'patched.asar'
+        asar.repack_patched(self.archive, target, patched, ('dist/preload.js',))
+        self.archive.write_bytes(patched.read_bytes())
+        with self.assertRaisesRegex(ValueError, '版本不一致'):
+            self.run_restore()
+        self.assertEqual(self.archive.read_bytes(), patched.read_bytes())
+
+    def test_restore_rejects_corrupted_packed_backup(self):
+        self.run_install()
+        bak = str(self.archive) + '.bak'
+        entry = asar.manifest(bak)['packed.txt']
+        _, _, pickle_size = asar._read_header(bak)
+        with open(bak, 'r+b') as output:
+            output.seek(8 + pickle_size + int(entry['offset']))
+            output.write(b'X')
+        expected = self.archive.read_bytes()
+        with self.assertRaisesRegex(ValueError, '校验失败.*packed.txt'):
+            self.run_restore()
+        self.assertEqual(self.archive.read_bytes(), expected)
+
+    def test_restore_accepts_matching_original_when_live_preload_is_corrupt(self):
+        expected = self.archive.read_bytes()
+        self.run_install()
+        entry = asar.manifest(self.archive)['dist/preload.js']
+        _, _, pickle_size = asar._read_header(self.archive)
+        with self.archive.open('r+b') as output:
+            output.seek(8 + pickle_size + int(entry['offset']))
+            output.write(b'X')
+        self.run_restore()
+        self.assertEqual(self.archive.read_bytes(), expected)
+
+    def test_permission_or_signing_failure_rolls_back_pair(self):
+        before = self.archive.read_bytes()
+        before_sidecar = asar.read_file(self.archive, 'dist/native/helper.bin')
+        with patch.object(install, '_reset_windows_acl', side_effect=lambda p, **kw: p != str(self.archive)):
+            with self.assertRaisesRegex(RuntimeError, '权限'):
+                self.run_install()
+        self.assertNotIn('[DONE]', self.output.getvalue())
+        self.assertEqual(self.archive.read_bytes(), before)
+        self.assertEqual(asar.read_file(self.archive, 'dist/native/helper.bin'), before_sidecar)
+
+        app = self.root / 'signed' / 'Antigravity.app'
+        mac_archive = make_archive(app / 'Contents')
+        mac_resources = app / 'Contents/Resources'
+        mac_archive.parent.rename(mac_resources)
+        mac_archive = mac_resources / 'app.asar'
+        before = mac_archive.read_bytes()
+
+        def fail_sign(path):
+            self.assertEqual(Path(path), app)
+            self.assertFalse(list(app.rglob('.agzh*')))
+            return False
+
+        with patch.object(install.sys, 'platform', 'darwin'), patch.object(install, 'codesign_macos', side_effect=fail_sign):
+            with self.assertRaisesRegex(RuntimeError, '重签名失败'):
+                install.cmd_install(str(mac_archive))
+        self.assertNotIn('[DONE]', self.output.getvalue())
+        self.assertEqual(mac_archive.read_bytes(), before)
+        self.assertEqual(asar.read_file(mac_archive, 'dist/native/helper.bin'), before_sidecar)
+
+    def test_install_and_restore_reject_legacy_patch_before_writing(self):
+        self.run_install()
+        backup = Path(str(self.archive) + '.bak')
+        original_backup = backup.read_bytes()
+        overlay = self.root / 'legacy'
+        target = overlay / 'dist' / 'preload.js'
+        target.parent.mkdir(parents=True)
+        legacy = self.root / 'legacy.asar'
+        for marker in ('// Antigravity Chinese Translation Injection v2',
+                       install.LEGACY_ENGINE_START_MARKER,
+                       install.LEGACY_ENGINE_START_MARKER.replace('\n', '\r\n')):
+            with self.subTest(marker=marker):
+                target.write_bytes((marker + '\n').encode('utf-8'))
+                asar.repack_patched(backup, overlay, legacy, ('dist/preload.js',))
+                before = legacy.read_bytes()
+                self.archive.write_bytes(before)
+                for action in (self.run_install, self.run_restore):
+                    with self.assertRaisesRegex(ValueError, '旧版汉化补丁'):
+                        action()
+                self.assertEqual(self.archive.read_bytes(), before)
+                self.assertEqual(backup.read_bytes(), original_backup)
 
     def test_status_never_extracts_archive(self):
         with patch.object(asar, 'extract', side_effect=AssertionError('must not extract')):
@@ -266,31 +381,6 @@ class InstallTests(unittest.TestCase):
         main.write_text("module.exports = {buttons: ['Cancel', 'Quit']};", encoding='utf-8')
         install.patch_quit_dialog(str(self.root))
         subprocess.run(['node', '--check', str(main)], capture_output=True, check=True)
-
-    def test_patch_loading_overlay_handles_text_and_svg_versions(self):
-        dist = self.root / 'dist'
-        dist.mkdir(exist_ok=True)
-        overlay = dist / 'loadingOverlay.js'
-
-        # 1. 旧版文本画面注入
-        overlay.write_text('<div class="text">Loading Antigravity</div>', encoding='utf-8')
-        install.patch_loading_overlay(str(self.root))
-        self.assertIn('正在加载 Antigravity', overlay.read_text(encoding='utf-8'))
-        self.assertIn('注入 加载画面翻译', self.output.getvalue())
-
-        # 2. 已注入则幂等跳过
-        self.output.truncate(0)
-        self.output.seek(0)
-        install.patch_loading_overlay(str(self.root))
-        self.assertIn('已注入加载画面翻译，跳过', self.output.getvalue())
-
-        # 3. 新版纯 SVG 动画无需汉化，友好跳过不报警告
-        self.output.truncate(0)
-        self.output.seek(0)
-        overlay.write_text('<svg class="logo"></svg>', encoding='utf-8')
-        install.patch_loading_overlay(str(self.root))
-        self.assertIn('纯图形动画', self.output.getvalue())
-        self.assertNotIn('[!]', self.output.getvalue())
 
     def test_failed_sidecar_or_archive_switch_rolls_back(self):
         newer = make_archive(self.root / 'new', 'v2')
@@ -389,16 +479,21 @@ class InstallTests(unittest.TestCase):
     def test_metrics_reinstall_disable_and_restore_preserve_main_process(self):
         original_archive = self.archive.read_bytes()
         original_main = asar.read_file(self.archive, 'dist/main.js')
-        install.cmd_install(str(self.archive), str(self.archive.parent), metrics=True)
+        install.cmd_install(str(self.archive), metrics=True)
         self.assertIn(b'const metricsEnabled = true;', asar.read_file(self.archive, 'dist/preload.js'))
         self.assertIn(b'const metricsEnabled = false;', asar.read_file(self.archive, 'dist/ideInstall/wizardPreload.js'))
         with_metrics = self.archive.read_bytes()
-        install.cmd_install(str(self.archive), str(self.archive.parent), metrics=True)
+        install.cmd_install(str(self.archive), metrics=True)
         self.assertEqual(with_metrics, self.archive.read_bytes())
         install.cmd_status(str(self.archive))
         self.assertIn('实时指标: 已启用', self.output.getvalue())
         self.run_install()
-        self.assertEqual(original_main, asar.read_file(self.archive, 'dist/main.js'))
+        main = asar.read_file(self.archive, 'dist/main.js')
+        self.assertTrue(main.startswith(original_main.rstrip()))
+        self.assertIn(b"require('./agzh-runtime.cjs').register()", main)
+        self.assertNotIn(b'AGZH METRICS START', main)
+        self.assertIn('dist/agzh-runtime.cjs', asar.manifest(self.archive))
+        self.assertNotIn('dist/agzh-metrics.cjs', asar.manifest(self.archive))
         self.output.truncate(0)
         self.output.seek(0)
         install.cmd_status(str(self.archive))
@@ -406,11 +501,56 @@ class InstallTests(unittest.TestCase):
         self.run_restore()
         self.assertEqual(original_archive, self.archive.read_bytes())
 
+    def test_reading_theme_can_switch_and_be_removed_without_disabling_metrics(self):
+        for key, label in install.READING_THEMES.items():
+            install.cmd_install(str(self.archive),
+                                metrics=True, reading_theme=key)
+            preload = asar.read_file(self.archive, 'dist/preload.js')
+            self.assertEqual(preload.count(b'// AGZH READING THEME '), 1)
+            self.assertIn(('// AGZH READING THEME ' + key).encode(), preload)
+            self.assertIn(b'const metricsEnabled = true;', preload)
+            wizard = asar.read_file(self.archive, 'dist/ideInstall/wizardPreload.js')
+            self.assertNotIn(b'// AGZH READING THEME ', wizard)
+            self.output.truncate(0)
+            self.output.seek(0)
+            install.cmd_status(str(self.archive))
+            self.assertIn('阅读主题: ' + label, self.output.getvalue())
+
+        install.cmd_install(str(self.archive), metrics=True)
+        preload = asar.read_file(self.archive, 'dist/preload.js')
+        self.assertNotIn(b'// AGZH READING THEME ', preload)
+        self.assertIn(b'const readingTheme = null;', preload)
+        self.assertIn(b'const metricsEnabled = true;', preload)
+
+    def test_installed_main_can_load_metrics_and_dictionary_modules(self):
+        install.cmd_install(str(self.archive), metrics=True)
+        modules = self.root / 'packaged'
+        asar.extract_files(self.archive, modules, (
+            'dist/main.js', 'dist/agzh-runtime.cjs', 'dist/agzh-metrics.cjs',
+        ))
+        bootstrap = """
+            const assert = require('node:assert/strict');
+            const Module = require('node:module');
+            const originalLoad = Module._load;
+            const channels = [];
+            Module._load = function (id, ...args) {
+                if (id === 'electron') return {
+                    app: { getName: () => 'Antigravity', getAppPath: () => process.argv[1] },
+                    ipcMain: { handle: name => channels.push(name) },
+                };
+                return originalLoad.call(this, id, ...args);
+            };
+            require(process.argv[1]);
+            assert.deepEqual(channels, ['agzh:dictionary', 'agzh:metrics']);
+        """
+        subprocess.run(['node', '-e', bootstrap, str(modules / 'dist/main.js')], check=True)
+
     def test_reinstall_rebuilds_main_process_patches_from_backup(self):
         src = self.root / 'menu-src'
         resources = self.root / 'menu-resources'
         resources.mkdir()
         files = {
+            'package.json': '{"version": "test"}',
             'dist/preload.js': 'globalThis.fixture = "menu";\n',
             'dist/main.js': "module.exports = {title: 'Confirm Quit'};\n",
             'dist/menu.js': 'electron_1.Menu.setApplicationMenu(menu);\n',
@@ -422,7 +562,7 @@ class InstallTests(unittest.TestCase):
         archive = resources / 'app.asar'
         asar.pack(src, archive)
 
-        # Simulate an older patched install with stale menu translation and extra legacy line in main.js.
+        # Simulate a patched install whose menu has stale translations.
         stale_src = self.root / 'stale-src'
         asar.extract(archive, stale_src)
         install.patch_file(str(stale_src / 'dist/preload.js'), {'Settings': '设置'})
@@ -435,7 +575,7 @@ class InstallTests(unittest.TestCase):
         shutil.copy2(archive, str(archive) + '.bak')
         shutil.copy2(stale_asar, archive)
 
-        install.cmd_install(str(archive), str(archive.parent))
+        install.cmd_install(str(archive))
         rebuilt_menu = asar.read_file(archive, 'dist/menu.js').decode('utf-8')
         self.assertNotIn('legacyMenu', rebuilt_menu)
         self.assertIn('menuTranslationMap', rebuilt_menu)

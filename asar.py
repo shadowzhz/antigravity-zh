@@ -168,36 +168,58 @@ def manifest(asar_path):
 
 
 def _validate_entries(asar_path, entries, pickle_size, unpacked_root,
-                      check_unpacked=True, require_integrity=False, check_integrity=True):
-    length = os.path.getsize(asar_path)
+                      check_unpacked=True, check_integrity=True):
     real_unpacked = os.path.realpath(unpacked_root) if check_unpacked else None
-    for rel, entry in entries.items():
-        if entry["unpacked"]:
-            if not check_unpacked:
+    with open(asar_path, "rb") as packed:
+        length = os.fstat(packed.fileno()).st_size
+        for rel, entry in entries.items():
+            size = entry["size"]
+            if entry["unpacked"]:
+                if not check_unpacked:
+                    continue
+                path = _safe_path(unpacked_root, rel, _real_root=real_unpacked)
+                if not os.path.isfile(path):
+                    raise FileNotFoundError("缺少 unpacked 文件: %s" % path)
+                if os.path.getsize(path) != size:
+                    raise ValueError("unpacked 文件大小不匹配: %s" % rel)
+            else:
+                start = 8 + pickle_size + int(entry["offset"])
+                if start + size > length:
+                    raise ValueError("ASAR 文件内容被截断: %s" % rel)
+            if not check_integrity:
                 continue
-            path = _safe_path(unpacked_root, rel, _real_root=real_unpacked)
-            if not os.path.isfile(path):
-                raise FileNotFoundError("缺少 unpacked 文件: %s" % path)
-            if os.path.getsize(path) != entry["size"]:
-                raise ValueError("unpacked 文件大小不匹配: %s" % rel)
-            if check_integrity:
-                integrity = entry.get("integrity", {})
-                if integrity.get("algorithm") == "SHA256" and integrity.get("hash"):
-                    if _file_integrity(path)["hash"] != integrity["hash"]:
-                        raise ValueError("unpacked 文件校验失败: %s" % rel)
-                elif require_integrity:
-                    raise ValueError("旧备份缺少完整性信息，无法确认 unpacked 版本: %s" % rel)
-        elif 8 + pickle_size + int(entry["offset"]) + entry["size"] > length:
-            raise ValueError("ASAR 文件内容被截断: %s" % rel)
+            integrity = entry.get("integrity", {})
+            if not isinstance(integrity, dict):
+                raise ValueError("无效的 ASAR 完整性信息: %s" % rel)
+            if integrity.get("algorithm") != "SHA256" or not integrity.get("hash"):
+                continue
+            if entry["unpacked"]:
+                with open(path, "rb") as source:
+                    digest = _hash_span(source, size)
+            else:
+                packed.seek(start)
+                digest = _hash_span(packed, size)
+            if digest != integrity["hash"]:
+                raise ValueError("ASAR 文件校验失败: %s" % rel)
 
 
-def validate_archive(asar_path, unpacked_root=None, require_integrity=False, check_integrity=True):
+def _hash_span(source, size):
+    digest = hashlib.sha256()
+    while size:
+        chunk = source.read(min(COPY_BUFFER_SIZE, size))
+        if not chunk:
+            raise ValueError("ASAR 文件内容被截断")
+        digest.update(chunk)
+        size -= len(chunk)
+    return digest.hexdigest()
+
+
+def validate_archive(asar_path, unpacked_root=None, *, check_integrity=True):
     asar_path = os.fspath(asar_path)
     header, _, pickle_size = _read_header(asar_path)
     entries = _entries(header)
     _validate_entries(asar_path, entries, pickle_size,
                       unpacked_root or asar_path + ".unpacked",
-                      require_integrity=require_integrity,
                       check_integrity=check_integrity)
     return entries
 
@@ -376,7 +398,8 @@ def repack_patched(source_asar, overlay_dir, dest_asar, target_rels, unpacked_ro
     header, _, old_pickle_size = _read_header(source_asar)
     entries = _entries(header)
     _validate_entries(source_asar, entries, old_pickle_size,
-                      unpacked_root or source_asar + ".unpacked", check_unpacked=False)
+                      unpacked_root or source_asar + ".unpacked",
+                      check_unpacked=False, check_integrity=False)
     old_payload_base = 8 + old_pickle_size
     real_overlay = os.path.realpath(overlay_dir)
     updates = {}

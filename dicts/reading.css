@@ -1,0 +1,164 @@
+@media (forced-colors: none) {
+  :root[data-agzh-reading-theme="warm"] {
+    --agzh-page: #f7f3eb;
+    --agzh-sidebar: #efe9de;
+    --agzh-surface: #fffaf1;
+    --agzh-selected: #e7ddce;
+    --agzh-border: #c9bbaa;
+    --agzh-text: #302b26;
+    --agzh-secondary: #49413a;
+    --agzh-muted: #60554b;
+    --agzh-link: #245c83;
+  }
+
+  :root[data-agzh-reading-theme="warm"] body.dark {
+    --agzh-page: #242321;
+    --agzh-sidebar: #2c2a27;
+    --agzh-surface: #302e2a;
+    --agzh-selected: #413b33;
+    --agzh-border: #62584e;
+    --agzh-text: #e9e3d9;
+    --agzh-secondary: #d2c8bb;
+    --agzh-muted: #b4a899;
+    --agzh-link: #a5c7e8;
+  }
+
+  :root[data-agzh-reading-theme="slate"] {
+    --agzh-page: #f1f4f7;
+    --agzh-sidebar: #e9edf2;
+    --agzh-surface: #f9fbfd;
+    --agzh-selected: #dce5ef;
+    --agzh-border: #bac7d5;
+    --agzh-text: #26323e;
+    --agzh-secondary: #384857;
+    --agzh-muted: #4b5c6e;
+    --agzh-link: #245b8a;
+  }
+
+  :root[data-agzh-reading-theme="slate"] body.dark {
+    --agzh-page: #232832;
+    --agzh-sidebar: #2a303b;
+    --agzh-surface: #2d3542;
+    --agzh-selected: #3c4859;
+    --agzh-border: #59697d;
+    --agzh-text: #e2e8f0;
+    --agzh-secondary: #cad4e1;
+    --agzh-muted: #afbdd0;
+    --agzh-link: #a9ccf4;
+  }
+
+  :root[data-agzh-reading-theme] body.theme-standalone {
+    --body-background: var(--agzh-page);
+  }
+
+  :root[data-agzh-reading-theme] body.theme-standalone :is(.agy-shell, .settings-modal-backdrop) {
+    --background: var(--agzh-page);
+    --color-background: var(--agzh-page);
+    --foreground: var(--agzh-text);
+    --muted-foreground: var(--agzh-muted);
+    --secondary-foreground: var(--agzh-secondary);
+    --color-foreground: var(--agzh-text);
+    --color-secondary-foreground: var(--agzh-secondary);
+    --color-muted-foreground: var(--agzh-muted);
+    --color-placeholder: var(--agzh-muted);
+    --color-link: var(--agzh-link);
+    --color-code: var(--agzh-link);
+    --color-sidebar: var(--agzh-sidebar);
+    --sidebar-secondary: var(--agzh-selected);
+    --color-sidebar-secondary: var(--agzh-selected);
+    --color-sidebar-muted: var(--agzh-selected);
+    --color-muted: color-mix(in srgb, var(--agzh-page) 90%, var(--agzh-text));
+    --color-secondary: var(--agzh-selected);
+    --color-border: var(--agzh-border);
+    --color-content: var(--agzh-page);
+  }
+
+  :root[data-agzh-reading-theme] body.theme-standalone .agy-shell {
+    background-color: var(--agzh-sidebar);
+  }
+
+  /* Settings and its dropdowns are portaled outside .agy-shell. */
+  :root[data-agzh-reading-theme] body.theme-standalone .settings-modal-backdrop {
+    --border: var(--agzh-border);
+    --card: var(--agzh-surface);
+    --card-border: var(--agzh-border);
+    --secondary: var(--agzh-selected);
+    --primary: var(--agzh-link);
+    --glass: var(--agzh-surface);
+    --glass-border: var(--agzh-border);
+    --color-card: var(--card);
+    --color-card-border: var(--card-border);
+    --color-primary: var(--primary);
+    --color-primary-foreground: var(--agzh-surface);
+    --nux-focus-ring: color-mix(in srgb, var(--primary) 55%, transparent);
+  }
+
+  :root[data-agzh-reading-theme] body.theme-standalone .settings-modal-backdrop [data-slot="toggle-group"] {
+    --onyx-well: var(--agzh-sidebar);
+    --onyx-key: var(--agzh-selected);
+  }
+
+  /* Desktop menus are portaled outside the composer and shell. */
+  :root[data-agzh-reading-theme] body.theme-standalone .agy-overlay.surface-glass {
+    --glass: var(--agzh-surface);
+    --glass-border: var(--agzh-border);
+    --card: var(--agzh-surface);
+    --foreground: var(--agzh-text);
+    --secondary-foreground: var(--agzh-secondary);
+    --muted-foreground: var(--agzh-muted);
+    --secondary: var(--agzh-selected);
+    --color-foreground: var(--foreground);
+    --color-secondary-foreground: var(--secondary-foreground);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-secondary: var(--secondary);
+  }
+
+  :root[data-agzh-reading-theme] body.theme-standalone [data-testid="title-menu-bar"] .surface-opaque {
+    --card: var(--agzh-surface);
+    --color-menu-border: var(--agzh-border);
+    --color-secondary: var(--agzh-selected);
+    color: var(--agzh-text);
+  }
+
+  :root[data-agzh-reading-theme] .agy-shell .agy-inset-shell {
+    --shell-canvas: var(--agzh-sidebar);
+  }
+
+  :root[data-agzh-reading-theme] .agy-shell [data-testid="conversation-view"] {
+    background-color: var(--agzh-page);
+    color: var(--agzh-text);
+  }
+
+  :root[data-agzh-reading-theme] .agy-shell .surface-composer {
+    --onyx-frame: var(--agzh-sidebar);
+    --muted: var(--agzh-sidebar);
+    --glass-border: var(--agzh-border);
+    background-color: var(--agzh-sidebar);
+  }
+
+  :root[data-agzh-reading-theme] .agy-shell .surface-composer-card {
+    --onyx-raised: var(--agzh-surface);
+    --glass: var(--agzh-surface);
+    background-color: var(--agzh-surface);
+  }
+
+  :root[data-agzh-reading-theme] .agy-shell [data-testid="conversation-row-sidebar"] {
+    --onyx-selected: var(--agzh-selected);
+  }
+
+  :root[data-agzh-reading-theme] .agy-shell .surface-composer-card [data-lexical-editor] {
+    color: var(--agzh-text);
+  }
+
+  :root[data-agzh-reading-theme] .agy-shell [data-testid="conversation-view"]
+    [data-testid="agent-response"] [data-markdown-root] {
+    font-size: calc(var(--text-base, 0.875rem) + 0.125rem);
+    line-height: 1.75;
+  }
+
+  :root[data-agzh-reading-theme] .agy-shell [data-testid="conversation-view"]
+    [data-testid="agent-response"] [data-markdown-root] > :is(p, ul, ol, blockquote) {
+    max-inline-size: 42em;
+    overflow-wrap: anywhere;
+  }
+}

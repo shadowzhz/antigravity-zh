@@ -93,6 +93,26 @@
   color: #FFFFFF !important;
 }
 
+#ag-live-metrics-pill[data-state="warn"] {
+  border-color: rgba(180, 83, 9, 0.45);
+  color: #B45309 !important;
+}
+
+#ag-live-metrics-pill[data-state="danger"] {
+  border-color: rgba(220, 38, 38, 0.5);
+  color: #DC2626 !important;
+}
+
+:is(html.dark, body.dark, [data-theme="dark"], .vscode-dark) #ag-live-metrics-pill[data-state="warn"] {
+  border-color: rgba(251, 191, 36, 0.45) !important;
+  color: #FBBF24 !important;
+}
+
+:is(html.dark, body.dark, [data-theme="dark"], .vscode-dark) #ag-live-metrics-pill[data-state="danger"] {
+  border-color: rgba(248, 113, 113, 0.52) !important;
+  color: #F87171 !important;
+}
+
 #ag-live-metrics-tooltip {
   position: fixed;
   z-index: 2147483647;
@@ -184,6 +204,45 @@
 
 :is(html.dark, body.dark, [data-theme="dark"], .vscode-dark) #ag-live-metrics-tooltip .ag-tt-val {
   color: #FFFFFF !important;
+}
+
+#ag-live-metrics-tooltip .ag-tt-alert {
+  padding: 6px 8px;
+  margin-bottom: 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(180, 83, 9, 0.28);
+  background: rgba(245, 158, 11, 0.08);
+  color: #92400E !important;
+}
+
+#ag-live-metrics-tooltip .ag-tt-alert[data-tone="danger"] {
+  border-color: rgba(220, 38, 38, 0.34);
+  background: rgba(239, 68, 68, 0.08);
+  color: #B91C1C !important;
+}
+
+#ag-live-metrics-tooltip .ag-tt-alert-title {
+  font-weight: 600 !important;
+  margin-bottom: 2px;
+}
+
+#ag-live-metrics-tooltip .ag-tt-diag,
+#ag-live-metrics-tooltip .ag-tt-note {
+  margin-top: 3px;
+  font-size: 10px !important;
+  opacity: 0.78;
+}
+
+:is(html.dark, body.dark, [data-theme="dark"], .vscode-dark) #ag-live-metrics-tooltip .ag-tt-alert {
+  border-color: rgba(251, 191, 36, 0.3) !important;
+  background: rgba(251, 191, 36, 0.1) !important;
+  color: #FDE68A !important;
+}
+
+:is(html.dark, body.dark, [data-theme="dark"], .vscode-dark) #ag-live-metrics-tooltip .ag-tt-alert[data-tone="danger"] {
+  border-color: rgba(248, 113, 113, 0.36) !important;
+  background: rgba(248, 113, 113, 0.12) !important;
+  color: #FECACA !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

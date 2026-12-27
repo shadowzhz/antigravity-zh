@@ -33,11 +33,21 @@ function message(field, bytes) {
 }
 
 function snapshot({ inTok = 0, outTok = 0, cacheRead = 0, thinkTok = 0, respTok = 0,
-  ttft = [0, 0], stream = [0, 0] } = {}) {
+  ttft = [0, 0], stream = [0, 0], responseModel = null, displayModel = null,
+  stepIndices = [], packed = true, startStep = null } = {}) {
   const usage = Buffer.concat([scalar(2, inTok), scalar(3, outTok), scalar(5, cacheRead),
     scalar(9, thinkTok), scalar(10, respTok)]);
   const time = parts => Buffer.concat([scalar(1, parts[0]), scalar(2, parts[1])]);
-  return message(1, Buffer.concat([message(4, usage), message(11, time(ttft)), message(12, time(stream))]));
+  const parts = [message(4, usage), message(11, time(ttft)), message(12, time(stream))];
+  if (responseModel != null) parts.push(message(19, Buffer.from(String(responseModel))));
+  if (displayModel != null) parts.push(message(21, Buffer.from(String(displayModel))));
+  if (startStep != null) parts.push(message(9, scalar(1, startStep)));
+  const fields = [message(1, Buffer.concat(parts))];
+  if (stepIndices.length) {
+    if (packed) fields.push(message(2, Buffer.concat(stepIndices.map(varint))));
+    else fields.push(...stepIndices.map(index => scalar(2, index)));
+  }
+  return Buffer.concat(fields);
 }
 
 function temporary(t) {
@@ -67,21 +77,23 @@ function event(url) {
 test('reads actual SQLite blobs, keeps the valid latest call, and accounts for session and turn', t => {
   const directory = temporary(t);
   fixture(directory, [
-    [0, snapshot({ inTok: 100, cacheRead: 900, outTok: 40, thinkTok: 10, respTok: 30, ttft: [1, 0], stream: [2, 0] })],
-    [1, snapshot({ inTok: 200, cacheRead: 1800, outTok: 120, thinkTok: 20, respTok: 100, ttft: [0, 500000000], stream: [2, 0] })],
+    [0, snapshot({ inTok: 100, cacheRead: 900, outTok: 40, thinkTok: 10, respTok: 30, ttft: [1, 0], stream: [2, 0], stepIndices: [2] })],
+    [1, snapshot({ inTok: 200, cacheRead: 1800, outTok: 120, thinkTok: 20, respTok: 100, ttft: [0, 500000000], stream: [2, 0], stepIndices: [11, 9], packed: false })],
     [2, snapshot()],
     [3, Buffer.from([10, 20, 1])],
-    [4, snapshot({ inTok: 300, cacheRead: 2700, outTok: 80, thinkTok: 30, respTok: 50, ttft: [1, 250000000], stream: [0, 500000000] })],
+    [4, snapshot({ inTok: 300, cacheRead: 2700, outTok: 80, thinkTok: 30, respTok: 50,
+      ttft: [1, 250000000], stream: [0, 500000000], responseModel: 'gemini-4-hydrogen', displayModel: 'Gemini 4 Hydrogen', startStep: 10 })],
     [5, snapshot()],
   ], [[0, 14], [2, 15], [10, 14], [11, 15], [12, 1], [14, 15]]);
   const dbFile = path.join(directory, `${ID}.db`);
   const original = fs.readFileSync(dbFile);
   const result = readMetrics(ID, directory);
   assert.deepEqual(result, {
-    cascadeId: ID, hasData: true, contextLimit: 256000,
+    cascadeId: ID, hasData: true, model: 'Gemini 4 Hydrogen',
     last: { idx: 4, inTok: 300, outTok: 80, cacheRead: 2700, thinkTok: 30, respTok: 50,
-      ttft: 1.25, stream: 0.5, ctx: 3000, tps: 160, e2eTps: 80 / 1.75 },
-    total: { inTok: 600, cacheRead: 5400, outTok: 240, thinkTok: 60, respTok: 180, calls: 3, userTurns: 2 },
+      ttft: 1.25, stream: 0.5, ctx: 3000, tps: 160, e2eTps: 80 / 1.75, model: 'Gemini 4 Hydrogen' },
+    total: { inTok: 600, cacheRead: 5400, outTok: 240, thinkTok: 60, respTok: 180,
+      calls: 3, userTurns: 2, lastStepIdx: 14 },
     turn: { steps: 2, outTok: 200, thinkTok: 50, respTok: 150, duration: 4.25 },
   });
   assert.deepEqual(readMetrics(ID, directory), result);
@@ -190,10 +202,77 @@ test('observes WAL-only updates and user turns instead of reusing cached or stal
   writer.prepare('INSERT INTO steps VALUES (?, ?)').run(5, 14);
   const result = readMetrics(ID, directory);
   assert.equal(result.total.userTurns, 2);
+  assert.equal(result.total.lastStepIdx, 5);
   assert.equal(result.turn.steps, 0);
   assert.equal(result.last.outTok, 7);
+  writer.prepare('INSERT INTO steps VALUES (?, ?)').run(6, 15);
+  assert.equal(readMetrics(ID, directory).turn.outTok, 0);
   writer.exec('DELETE FROM gen_metadata');
+  assert.deepEqual(readMetrics(ID, directory), { cascadeId: ID, hasData: false, lastStepIdx: 6 });
+  writer.exec('DELETE FROM steps');
   assert.deepEqual(readMetrics(ID, directory), { cascadeId: ID, hasData: false });
+});
+
+test('dictionary IPC reads only the fixed user dictionary and tracks edits and deletion', async t => {
+  const home = temporary(t);
+  const appPath = path.join(home, 'app.asar');
+  const dir = path.join(home, '.antigravity-zh');
+  fs.mkdirSync(dir);
+  const dictionary = path.join(dir, 'zh-CN.json');
+  const originalLoad = Module._load;
+  let handler;
+  const readFile = t.mock.method(require('node:fs/promises'), 'readFile');
+  t.mock.method(os, 'homedir', () => home);
+  t.mock.method(Module, '_load', function(request, ...args) {
+    if (request === 'electron') return {
+      app: { getAppPath: () => appPath },
+      ipcMain: { handle(channel, callback) {
+        assert.equal(channel, 'agzh:dictionary');
+        handler = callback;
+      } },
+    };
+    return originalLoad.call(this, request, ...args);
+  });
+  require('../dicts/agzh-runtime.cjs').register();
+  const local = event('http://127.0.0.1:8080');
+  const empty = await handler(local);
+  assert.equal(empty.contents, '{}');
+  fs.writeFileSync(dictionary, '{"Settings":"custom"}');
+  const [first, second] = await Promise.all([handler(local, empty.revision), handler(local)]);
+  assert.equal(first.contents, '{"Settings":"custom"}');
+  assert.deepEqual(second, first);
+  assert.equal(await handler(local, first.revision), null);
+  assert.equal(readFile.mock.callCount(), 1);
+  assert.equal(await handler(event('https://example.com')), null);
+  const replacement = path.join(dir, 'replacement.json');
+  fs.writeFileSync(replacement, '{"Settings":"edited"}');
+  fs.renameSync(replacement, dictionary);
+  const edited = await handler(local, first.revision);
+  assert.equal(edited.contents, '{"Settings":"edited"}');
+  fs.unlinkSync(dictionary);
+  assert.equal((await handler(local, edited.revision)).contents, '{}');
+});
+
+test('extracts sanitized model names from protobuf chat metadata and tolerates invalid wire types', t => {
+  const directory = temporary(t);
+  fixture(directory, [
+    [0, message(1, Buffer.concat([message(4, scalar(2, 20)), scalar(21, 99), scalar(19, 42)]))],
+  ]);
+  const wrongWire = readMetrics(ID, directory);
+  assert.equal(wrongWire.hasData, true);
+  assert.equal(wrongWire.last.inTok, 20);
+  assert.equal(wrongWire.model, null);
+
+  const dir2 = temporary(t);
+  fixture(dir2, [
+    [0, snapshot({ inTok: 10, outTok: 5, displayModel: '\u0000\u0007\n  ' })],
+    [1, snapshot({ inTok: 10, outTok: 5, responseModel: '  claude-opus-4-6\u0007\n' })],
+  ]);
+  assert.equal(readMetrics(ID, dir2).model, 'claude-opus-4-6');
+
+  const dir3 = temporary(t);
+  fixture(dir3, [[0, snapshot({ inTok: 10, outTok: 5, displayModel: '\u0000\u0007  ' })]]);
+  assert.equal(readMetrics(ID, dir3).model, null);
 });
 
 test('read failures throw rather than returning old cache data', t => {
@@ -208,7 +287,7 @@ test('read failures throw rather than returning old cache data', t => {
   assert.deepEqual(readMetrics(ID, directory), { cascadeId: ID, hasData: false });
 });
 
-test('register lazily loads Electron, selects the channel, and enforces main-frame local app origins', t => {
+test('register reads metrics in a worker, selects the channel, and enforces main-frame local app origins', async t => {
   const home = temporary(t);
   const appPath = path.join(home, 'app.asar');
   fixture(path.join(home, '.gemini', 'antigravity', 'conversations'), [[0, snapshot({ inTok: 11 })]]);
@@ -239,30 +318,38 @@ test('register lazily loads Electron, selects the channel, and enforces main-fra
     module.register();
     module.register();
     assert.equal(registrations, before + 1, 'registration is idempotent');
-    for (const url of ['http://127.0.0.1:8080/workbench', 'https://localhost:8443/workbench',
-      'http://[::1]:8080/workbench', pathToFileURL(path.join(appPath, 'dist', 'workbench.html')).href,
+    for (const url of ['http://127.0.0.1:8080/workbench', 'https://127.0.0.1:43210/hub.html',
+      'https://localhost:8443/workbench', 'http://[::1]:8080/workbench',
+      pathToFileURL(path.join(appPath, 'dist', 'workbench.html')).href,
       `vscode-file://vscode-app${pathToFileURL(path.join(appPath, 'out', 'workbench.html')).pathname}`]) {
-      assert.equal(handler(event(url), ID).last.inTok, expected, url);
+      assert.equal((await handler(event(url), ID)).last.inTok, expected, url);
     }
+    // WebContentsView inside BaseWindow exposes mainFrame/senderFrame without BrowserWindow helpers.
+    const wcvFrame = { url: 'https://127.0.0.1:43210/hub', parent: null };
+    const wcvEvent = {
+      sender: Object.freeze({ mainFrame: wcvFrame, isDestroyed: () => false }),
+      senderFrame: wcvFrame,
+    };
+    assert.equal((await handler(wcvEvent, ID)).last.inTok, expected);
     for (const url of ['https://example.com/workbench', 'https://localhost.evil.test/workbench',
       'https://127.0.0.1.evil.test', 'data:text/html,hello', 'about:blank',
       'file://remote/share/workbench.html', pathToFileURL(path.join(home, 'app.asar-evil', 'workbench.html')).href,
       'vscode-file://evil/anything', 'https://user:pass@localhost/workbench']) {
-      assert.deepEqual(handler(event(url), ID), { cascadeId: ID, hasData: false, error: '不受信任的指标请求' }, url);
+      assert.deepEqual(await handler(event(url), ID), { cascadeId: ID, hasData: false, error: '不受信任的指标请求' }, url);
     }
     const subframe = event('http://localhost:8080');
     subframe.senderFrame = { url: 'http://localhost:8080', parent: subframe.sender.mainFrame };
-    assert.equal(handler(subframe, ID).error, '不受信任的指标请求');
+    assert.equal((await handler(subframe, ID)).error, '不受信任的指标请求');
     const destroyed = event('http://localhost:8080');
     destroyed.sender.isDestroyed = () => true;
-    assert.equal(handler(destroyed, ID).hasData, false);
-    assert.equal(handler({}, ID).error, '不受信任的指标请求');
-    assert.deepEqual(handler(event('http://localhost:8080'), '../outside'),
+    assert.equal((await handler(destroyed, ID)).hasData, false);
+    assert.equal((await handler({}, ID)).error, '不受信任的指标请求');
+    assert.deepEqual(await handler(event('http://localhost:8080'), '../outside'),
       { cascadeId: null, hasData: false, error: '无法读取会话指标' });
-    assert.deepEqual(handler(event('http://localhost:8080'), OTHER), { cascadeId: OTHER, hasData: false });
+    assert.deepEqual(await handler(event('http://localhost:8080'), OTHER), { cascadeId: OTHER, hasData: false });
   }
   const corrupt = path.join(home, '.gemini', 'antigravity-insiders', 'conversations', `${OTHER}.db`);
   fs.writeFileSync(corrupt, 'not a SQLite database');
-  assert.deepEqual(handler(event('http://localhost:8080'), OTHER),
+  assert.deepEqual(await handler(event('http://localhost:8080'), OTHER),
     { cascadeId: OTHER, hasData: false, error: '无法读取会话指标' });
 });

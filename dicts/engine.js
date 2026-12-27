@@ -3,6 +3,7 @@
   __DICT_ITEMS__
   const metricsEnabled = __METRICS_ENABLED__;
   __METRICS_RUNTIME__
+__READING_THEME__
 
   // The JSON bundle is the only built-in dictionary. User overrides are a
   // replaceable snapshot; removing a key restores its bundled value.
@@ -45,18 +46,15 @@
     for (let i = 0; i < keys.length; i++) {
       const key = keys[i];
       if (!hasAsciiAlpha.test(key)) nextHasNonAsciiAlpha = true;
-      const kLen = key.length;
-      const inLong = kLen >= 4;
-      const inShort = kLen > 3 || isAlnumKey.test(key);
-      if (!inLong && !inShort) continue;
+      const inLong = key.length >= 4;
+      if (!inLong && !isAlnumKey.test(key)) continue;
       const kl = key.toLowerCase();
       const entry = {
         kl,
         len: kl.length,
         needL: startAlnum.test(key),
         needR: endAlnum.test(key),
-        inLong,
-        inShort
+        inLong
       };
       if (entry.len >= 3) {
         const prefix = kl.slice(0, 3);
@@ -82,13 +80,9 @@
   }
 
   let lastExternalContents = null;
-  function loadExternalDict() {
+  function applyExternalDictionary(raw) {
+    if (typeof raw !== 'string' || raw === lastExternalContents) return;
     try {
-      const fs = require('fs');
-      const path = require('path');
-      const file = path.join(require('os').homedir(), '.antigravity-zh', 'zh-CN.json');
-      const raw = fs.existsSync(file) ? fs.readFileSync(file, 'utf-8') : '{}';
-      if (raw === lastExternalContents && dictionary) return;
       const parsed = JSON.parse(raw);
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('词典必须是 JSON 对象');
       const items = Object.prototype.hasOwnProperty.call(parsed, 'translations') ? parsed.translations : parsed;
@@ -102,40 +96,45 @@
         hasNewOverrides = true;
       }
       const hadOverrides = userOverrides ? Object.keys(userOverrides).length > 0 : false;
-      if (!dictionary || hadOverrides || hasNewOverrides) {
+      if (hadOverrides || hasNewOverrides) {
         rebuildDict(overrides);
         if (observerStarted && document.body) translateNode(document.body);
       }
       lastExternalContents = raw;
     } catch (error) {
-      if (!dictionary) rebuildDict(Object.create(null));
-      // A partial save or unavailable preload fs keeps the last valid snapshot.
+      // Keep the last valid snapshot through partial saves.
       console.warn('[Antigravity-ZH] 外部词典未更新:', error.message);
     }
   }
 
-  function watchExternalDict() {
+  function startDictionaryReload() {
+    let ipc;
     try {
-      const fs = require('fs');
-      const path = require('path');
-      const directory = path.join(require('os').homedir(), '.antigravity-zh');
-      if (!fs.existsSync(directory)) return;
-      let timer;
-      // Watch the directory, so rename-based editor saves do not detach us
-      // from the current file. Coalesce bursts into one reload.
-      const watcher = fs.watch(directory, { persistent: false }, (_event, filename) => {
-        if (filename != null && String(filename) !== 'zh-CN.json') return;
-        clearTimeout(timer);
-        timer = setTimeout(loadExternalDict, 200);
-      });
-      watcher.on('error', error => console.warn('[Antigravity-ZH] 词典监听失败:', error.message));
-      window.addEventListener('unload', () => {
-        clearTimeout(timer);
-        watcher.close();
-      }, { once: true });
-    } catch (error) {
-      console.warn('[Antigravity-ZH] 无法监听外部词典:', error.message);
+      ipc = require('electron').ipcRenderer;
+    } catch {
+      return;
     }
+    if (!ipc || typeof ipc.invoke !== 'function') return;
+    let stopped = false;
+    let timer;
+    let revision;
+    async function reload() {
+      try {
+        const update = await ipc.invoke('agzh:dictionary', revision);
+        if (!stopped && update) {
+          applyExternalDictionary(update.contents);
+          revision = update.revision;
+        }
+      } catch (error) {
+        console.warn('[Antigravity-ZH] 无法读取外部词典:', error.message);
+      }
+      if (!stopped) timer = setTimeout(reload, 1000);
+    }
+    window.addEventListener('unload', () => {
+      stopped = true;
+      clearTimeout(timer);
+    }, { once: true });
+    reload();
   }
 
   // 时长格式化：1d2h3m4.5s / 1d 2h 3m -> 1 天 2 小时 3 分 4.5 秒
@@ -147,10 +146,17 @@
       .replace(/(\d+(?:\.\d+)?)\s*s/gi, '$1 秒')
       .replace(/(天|小时|分|秒)\s*(?=\d)/g, '$1 ');
   };
+  const quotaDurationUnits = { d: '天', h: '小时', m: '分钟', s: '秒' };
+  const fmtQuotaDuration = function (duration) {
+    return duration.replace(/\b(\d+(?:\.\d+)?)\s+(days?|hours?|minutes?|seconds?)\b(?:,\s*(?=\d))?/gi,
+      (match, value, unit) => value + ' ' + quotaDurationUnits[unit[0].toLowerCase()] +
+        (match.includes(',') ? ' ' : ''));
+  };
   const MONTH_CN = { jan: '1月', feb: '2月', mar: '3月', apr: '4月', may: '5月', jun: '6月', jul: '7月', aug: '8月', sep: '9月', oct: '10月', nov: '11月', dec: '12月' };
   const meridiem = function (ap) { return ap.toUpperCase() === 'PM' ? '下午' : '上午'; };
   // 动态正则规则（参考社区汉化项目沉淀，整串锚定匹配；在词典精确匹配之后执行）
   const dynamicRules = [
+    [/^Good to see you, (.+)\. What['’]s next\?$/, '很高兴见到你，$1。接下来想做什么？'],
     [/^Worked for ([\d smhd.]+)$/, function (_, d) { return '已工作 ' + fmtDuration(d); }],
     [/^Thought for ([\d smhd.]+)$/, function (_, d) { return '已思考 ' + fmtDuration(d); }],
     [/^Edited (.*) \+(\d+) -(\d+)$/, '编辑了 $1 (+$2 -$3)'],
@@ -176,6 +182,8 @@
     [/^(\d+)\s+agents?\s+running$/i, '$1 个运行中的智能体'],
     [/^(\d+)\s+active\s+conversations?$/i, '$1 个活跃对话'],
     [/^(\d+)\s+archived\s+conversations?$/i, '$1 个已归档对话'],
+    [/^Are you sure you want to delete the project (.+)\?$/i, '您确定要删除项目 $1 吗？'],
+    [/^This will permanently delete (\d+)\s+active\s+conversations?\s+within it\.$/i, '这将永久删除该项目中的 $1 个活跃对话。'],
     [/^See all\s*\((\d+)\)$/i, '查看全部 ($1)'],
     [/^See all\s+(\d+)$/i, '查看全部 $1 项'],
     [/^Step (\d+) of (\d+)$/i, '第 $1 步（共 $2 步）'],
@@ -185,10 +193,14 @@
     [/^Ran (\d+) commands?$/i, '已运行 $1 个命令'],
     [/^Thinking for (\d+)s$/i, '已思考 $1 秒'],
     [/^Stopped after (\d+) steps?$/i, '已在 $1 步后停止'],
-    [/^You have used some of your weekly limit,?\s*it will fully refresh in (.*?)\.?$/i, '您已消耗了部分每周额度，将在 $1 后完全重置刷新。'],
-    [/^You have used some of your 5-?hour limit,?\s*it will fully refresh in (.*?)\.?$/i, '您已消耗了部分 5 小时额度，将在 $1 后完全重置刷新。'],
-    [/^You have hit your 5-?hour limit,?\s*it will refresh in (.*?)\.?$/i, '您已达到 5 小时上限，将在 $1 后重置刷新。'],
-    [/^You have hit your weekly limit,?\s*it will refresh in (.*?)\.?$/i, '您已达到每周上限，将在 $1 后重置刷新。'],
+    [/^You have used some of your weekly limit,?\s*it will fully refresh in (.*?)\.?$/i, (_, duration) =>
+      '您已消耗了部分每周额度，将在 ' + fmtQuotaDuration(duration) + ' 后完全重置刷新。'],
+    [/^You have used some of your 5-?hour limit,?\s*it will fully refresh in (.*?)\.?$/i, (_, duration) =>
+      '您已消耗了部分 5 小时额度，将在 ' + fmtQuotaDuration(duration) + ' 后完全重置刷新。'],
+    [/^You have hit your 5-?hour limit,?\s*it will refresh in (.*?)\.?$/i, (_, duration) =>
+      '您已达到 5 小时上限，将在 ' + fmtQuotaDuration(duration) + ' 后重置刷新。'],
+    [/^You have hit your weekly limit,?\s*it will refresh in (.*?)\.?$/i, (_, duration) =>
+      '您已达到每周上限，将在 ' + fmtQuotaDuration(duration) + ' 后重置刷新。'],
     [/^Your plan's baseline quota will refresh on (.+?)\.?\s*You can upgrade to a Google AI Ultra plan to receive higher rate limits\.?$/i, '您的套餐基础配额将于 $1 重置刷新。您可以升级至 Google AI Ultra 以获取更高的请求配额与速率上限。'],
     [/^Your plan's baseline quota will refresh on (.+?)\.?\s*To continue using this model now,?\s*enable AI Credit overages\.?$/i, '您的套餐基础配额将于 $1 重置刷新。若要立即继续使用此模型，请启用 AI 额度超量使用。'],
     [/^Your plan's baseline quota will refresh on ([^.。]+)\.?$/i, '您的套餐基础配额将于 $1 重置刷新。'],
@@ -199,6 +211,10 @@
     [/^To continue using (.+?) now,?\s*purchase more AI Credits\.?$/i, '若要立即继续使用 $1，请购买更多 AI 额度。'],
     [/^To continue using (.+?) now,?\s*enable AI Credit overages\.?$/i, '若要立即继续使用 $1，请启用 AI 额度超量使用。'],
     [/^Available AI Credits:\s*(.+)$/i, '可用 AI 额度：$1'],
+    [/^(\d+(?:\.\d+)?)%\s+left$/i, '剩余 $1%'],
+    [/^(\d+)h limit$/i, '$1 小时限额'],
+    [/^Weekly limit, resets? in ((?:\d+[dhm]\s*)+)$/i, (_, duration) =>
+      '每周限额，' + fmtDuration(duration).replace(/分$/, '分钟') + '后重置'],
     [/^([\d,]+)\s*\/\s*([\d,]+)\s*tokens?\s*\(([\d.]+%)\)$/i, '$1 / $2 个 Token ($3)'],
     [/^\(([\d,]+)\s*tokens?\)\s*([\d.]+%)$/i, '($1 个 Token) $2'],
     [/^\(([\d,]+)\s*tokens?\)$/i, '($1 个 Token)'],
@@ -352,6 +368,7 @@
   const purePuncRegex = /^[?.!,;:]+$/;
   const validPurePuncRegex = /^[?!]+$|^[.,;:]$/;
   const singleLowerRegex = /^[a-z0-9_-]+$/;
+  const compactDaysRegex = /^(\d+)d$/;
   const puncRegex = /(\.\.\.|…|\.|\?|!|:|：|？|！|。)$/;
   const cjkRegex = /[一-龥]/;
   const leadingCjkRegex = /^[\u4e00-\u9fff]/;
@@ -447,7 +464,6 @@
         if (list3) {
           for (let j = 0; j < list3.length; j++) {
             const e = list3[j];
-            if (!e.inShort) continue;
             const end = i + e.len;
             if (end > len) continue;
             if (e.needL && prevB) continue;
@@ -464,7 +480,6 @@
         if (list12) {
           for (let j = 0; j < list12.length; j++) {
             const e = list12[j];
-            if (!e.inShort) continue;
             const end = i + e.len;
             if (end > len) continue;
             if (e.needL && prevB) continue;
@@ -501,7 +516,8 @@
     // 显式写入用户自定义词典或白名单的全小写词条允许翻译；其余纯小写单词保持原文。
     const isSingleLowerToken = singleLowerRegex.test(trimmed);
     if (isSingleLowerToken && !isSingleLowerAllowed(trimmed)) {
-      return null;
+      const compactDays = trimmed.match(compactDaysRegex);
+      return compactDays ? compactDays[1] + ' 天前' : null;
     }
 
     // 1. Direct Literal Match (Exact match including punctuation)
@@ -651,9 +667,11 @@
     'data-lexical-beautiful-mention', 'data-slash-menu'
   ];
   const skipTestIds = new Set([
-    'planner-response-text', 'artifact-view', 'project-selector-trigger',
+    'planner-response-text', 'artifact-view',
     'project-selector-item', 'project-header', 'conversation-navigator-card',
-    'sidecar-project-link', 'command-menu'
+    'sidecar-project-link', 'breadcrumb-segment', 'command-menu',
+    'model-selector-effort-option', 'orchestrator-picker-effort', 'orchestrator-picker-row',
+    'model-selector-orchestrator-model'
   ]);
   const triggerTestIds = new Set([
     'thinking-collapsible-trigger', 'worked-for-collapsible', 'tool-group-collapsible'
@@ -741,6 +759,9 @@
         if (triggerTestIds.has(testId)) {
           return 'trigger';
         }
+        if (testId === 'project-selector-trigger') {
+          return 'project-selector';
+        }
         if (testId === 'thinking-collapsible') {
           return 'thinking';
         }
@@ -749,12 +770,14 @@
     return 'normal';
   }
 
-  // translate: translate content; children: traverse only; skip: prune subtree.
+  // Project selectors translate only their empty label, preserving project names.
   function getTranslationScope(node) {
     if (!node) return 'skip';
 
     // 如果是文本节点，我们检查其父元素；如果是属性/元素节点，检查自身
-    const element = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+    const element = node.nodeType === Node.TEXT_NODE
+      ? node.parentElement || (node.getRootNode && node.getRootNode().host)
+      : node;
     if (!element) return 'translate';
 
     // 2. 如果是文本节点，并且其父元素是输入框/文本域，必须跳过文本节点翻译
@@ -768,15 +791,18 @@
     let cur = element;
     let allowThinkingTrigger = false;
     let skipContent = false;
+    let projectSelector = false;
     while (cur) {
       const kind = classifyElement(cur);
       if (kind === 'skip') return 'skip';
       if (kind === 'trigger') allowThinkingTrigger = true;
       else if (kind === 'thinking' && !allowThinkingTrigger) skipContent = true;
+      else if (kind === 'project-selector') projectSelector = true;
       cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host);
     }
 
-    return skipContent ? 'children' : 'translate';
+    if (skipContent) return 'children';
+    return projectSelector ? 'project-selector' : 'translate';
   }
 
   const textStates = new WeakMap();
@@ -785,13 +811,64 @@
   const observedRoots = new WeakMap();
   const translatedAttributes = ['placeholder', 'title', 'aria-label'];
   const translatedAttributesSet = new Set(translatedAttributes);
+  // React renders the automation empty-state heading as three sibling text nodes.
+  const automationHeadingParts = new Map([
+    ['No ', '暂无'], ['automations', '自动化任务'], [' yet', ''],
+  ]);
+  const modelEffortLabel = /^(?:Low|Medium|High|Extra(?: High)?|Max)$/;
+  const modelEffortContainers = new Set([
+    'model-selector-trigger', 'orchestrator-model', 'orchestrator-executor-model',
+  ]);
 
-  function translateTextNode(node) {
+  function isModelEffort(text, element) {
+    if (!modelEffortLabel.test(text.trim())) return false;
+    if (element?.previousElementSibling?.getAttribute('data-testid') === 'model-selector-effort-group') {
+      return true;
+    }
+    for (let ancestor = element; ancestor; ancestor = ancestor.parentElement) {
+      if (modelEffortContainers.has(ancestor.getAttribute('data-testid'))) return true;
+    }
+    return false;
+  }
+
+  function originalText(node) {
+    const state = textStates.get(node);
+    return state && node.nodeValue === state.last ? state.original : node?.nodeValue;
+  }
+
+  function translateProjectDeletionPart(text, parent) {
+    const paragraph = parent?.tagName === 'STRONG' ? parent.parentElement : parent;
+    if (paragraph?.tagName !== 'P') return;
+    const start = originalText(paragraph.firstChild);
+    if (start === 'Are you sure you want to delete the ') {
+      if (parent !== paragraph) return text;
+      if (text === start) return '您确定要删除';
+      if (text === 'project') return translateString('Project');
+      if (text === 'workspace') return translateString('Workspace');
+    }
+    if (parent === paragraph && start === 'This will permanently delete ' &&
+        originalText(paragraph.lastChild)?.trim() === 'within it.') {
+      if (text === ' ') return '';
+      if (text.trim() === 'within it.') return translateString(text.trim());
+    }
+  }
+
+  function translateTextNode(node, scope) {
     const current = node.nodeValue;
     const state = textStates.get(node);
     if (state && current === state.last && state.version === dictVersion) return;
     const original = state && current === state.last ? state.original : current;
-    const translated = translateString(original);
+    let translated = original;
+    if (scope !== 'project-selector' || original.trim() === 'No Project') {
+      const parent = node.parentElement;
+      const row = parent?.parentElement;
+      if (automationHeadingParts.has(original) && parent?.tagName === 'P' &&
+          row?.getAttribute('data-testid') === 'sidecar-list-empty') {
+        translated = automationHeadingParts.get(original);
+      } else if (!isModelEffort(original, parent)) {
+        translated = translateProjectDeletionPart(original, parent) ?? translateString(original);
+      }
+    }
     textStates.set(node, { original, last: translated, version: dictVersion });
     if (current !== translated) node.nodeValue = translated;
   }
@@ -832,6 +909,7 @@
       const kind = classifyElement(node);
       if (kind === 'skip') return;
       scope = kind === 'trigger' ? 'translate' : kind === 'thinking' ? 'children' : inheritedScope;
+      if (kind === 'project-selector' && scope === 'translate') scope = kind;
     } else if (node.nodeType === Node.DOCUMENT_FRAGMENT_NODE) {
       scope = inheritedScope;
     } else {
@@ -840,10 +918,10 @@
 
     const skipContent = scope === 'children';
     if (node.nodeType === Node.TEXT_NODE) {
-      if (!skipContent) translateTextNode(node);
+      if (!skipContent) translateTextNode(node, scope);
     } else if (node.nodeType === Node.ELEMENT_NODE || node.nodeType === Node.DOCUMENT_FRAGMENT_NODE) {
       if (node.nodeType === Node.ELEMENT_NODE) {
-        if (!skipContent) {
+        if (scope === 'translate') {
           for (let i = 0; i < translatedAttributes.length; i++) {
             translateAttribute(node, translatedAttributes[i]);
           }
@@ -880,7 +958,7 @@
           } else if (mutation.type === 'characterData') {
             const state = textStates.get(mutation.target);
             if (state && mutation.target.nodeValue === state.last && state.version === dictVersion) continue;
-            if (getTranslationScope(mutation.target) === 'translate') translateTextNode(mutation.target);
+            translateNode(mutation.target);
           } else if (mutation.type === 'attributes') {
             const states = attributeStates.get(mutation.target);
             const state = states && states[mutation.attributeName];
@@ -923,9 +1001,47 @@
     return root;
   };
 
+  function syncReadingTitleBar() {
+    const { ipcRenderer } = require('electron');
+    const body = document.body;
+    const forcedColors = window.matchMedia('(forced-colors: active)');
+    let lastPalette = '';
+
+    function update() {
+      const style = window.getComputedStyle(body);
+      const color = style.getPropertyValue('--agzh-sidebar').trim();
+      const symbolColor = style.getPropertyValue('--agzh-text').trim();
+      const themed = !forcedColors.matches && body.classList.contains('theme-standalone') && color && symbolColor;
+      const palette = themed ? `${color} ${symbolColor}` : '';
+      if (palette === lastPalette) return;
+      lastPalette = palette;
+
+      const dark = body.classList.contains('dark');
+      const options = themed ? { color, symbolColor } : {
+        color: dark ? '#131313' : '#FAFAFA',
+        symbolColor: dark ? '#FAFAFA' : '#383A42',
+      };
+      ipcRenderer.invoke('window:set-title-bar-overlay', options, themed ? true : null).catch(error => {
+        console.warn('[Antigravity-ZH] 无法更新窗口控件配色:', error.message);
+      });
+    }
+
+    new MutationObserver(update).observe(body, { attributes: true, attributeFilter: ['class'] });
+    forcedColors.addEventListener('change', update);
+    update();
+  }
+
   function startObserver() {
     if (!document.body) return;
     observerStarted = true;
+    if (readingTheme && window.top === window) {
+      const style = document.createElement('style');
+      style.id = 'agzh-reading-style';
+      style.textContent = readingTheme.css;
+      document.head.appendChild(style);
+      document.documentElement.setAttribute('data-agzh-reading-theme', readingTheme.name);
+      if (readingTheme.titleBar) syncReadingTitleBar();
+    }
     if (metricsEnabled) {
       initMetrics();
     }
@@ -934,9 +1050,8 @@
     observeRoot(document.body);
   }
 
-  loadExternalDict();
-  if (!dictionary) rebuildDict(Object.create(null));
-  watchExternalDict();
+  rebuildDict(Object.create(null));
+  startDictionaryReload();
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', startObserver, { once: true });
   } else {

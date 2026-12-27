@@ -5,20 +5,23 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { execFileSync } = require('node:child_process');
 const bundle = JSON.parse(fs.readFileSync(path.join(__dirname, '../dicts/zh_cn.json'), 'utf8'));
-const injection = execFileSync(process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3'),
-  ['-c', 'import install; print(install.build_injection(install.load_dictionary()))'],
-  { cwd: path.join(__dirname, '..'), encoding: 'utf8', maxBuffer: 4 * 1024 * 1024,
-    env: { ...process.env, PYTHONIOENCODING: 'utf-8' } });
-const source = injection.replace(/\}\)\(\);\s*$/, `
-  globalThis.api = { translateString, translateNode, loadExternalDict, startObserver,
+function buildSource(readingTheme, titleBar = false) {
+  const injection = execFileSync(process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3'),
+    ['-c', 'import install, sys; print(install.build_injection(install.load_dictionary(), reading_theme=sys.argv[1] or None, reading_title_bar=sys.argv[2] == "true"))',
+      readingTheme, String(titleBar)],
+    { cwd: path.join(__dirname, '..'), encoding: 'utf8', maxBuffer: 4 * 1024 * 1024,
+      env: { ...process.env, PYTHONIOENCODING: 'utf-8' } });
+  return injection.replace(/\}\)\(\);\s*$/, `
+  globalThis.api = { translateString, translateNode, applyExternalDictionary, startObserver,
     get dictionary() { return dictionary; } };
 })();`);
+}
+const source = buildSource('');
 
-function harness(initial = null, sandboxed = false, prefix = '') {
+function harness(initial = null, sandboxed = false, prefix = '', code = source, titleBar = null) {
   let external = initial;
-  let watchCallback;
-  let watchedPath;
-  let closed = false;
+  let reads = 0;
+  let fileRevision = 0;
   const observers = [];
   const timers = new Map();
   const events = new Map();
@@ -31,6 +34,8 @@ function harness(initial = null, sandboxed = false, prefix = '') {
     }
     getAttribute(key) { return Object.hasOwn(this.attrs, key) ? this.attrs[key] : null; }
     setAttribute(key, value) { this.attrs[key] = value; }
+    get firstChild() { return this.childNodes[0]; }
+    get lastChild() { return this.childNodes.at(-1); }
     append(child) { child.parentElement = this; this.childNodes.push(child); return child; }
     getRootNode() { return this.parentElement ? this.parentElement.getRootNode() : this; }
     attachShadow() {
@@ -40,44 +45,84 @@ function harness(initial = null, sandboxed = false, prefix = '') {
     }
   }
   const body = new Element('BODY');
-  const document = { body, readyState: 'complete', addEventListener() {} };
-  const mockFs = {
-    existsSync: file => !file.endsWith('zh-CN.json') || external !== null,
-    readFileSync: () => typeof external === 'string' ? external : JSON.stringify(external),
-    watch: (directory, options, callback) => {
-      watchedPath = directory; watchCallback = callback;
-      return { on() {}, close() { closed = true; } };
-    },
-  };
+  const head = new Element('HEAD');
+  head.appendChild = child => head.append(child);
+  const documentElement = new Element('HTML');
+  const document = { body, head, documentElement, readyState: 'complete',
+    createElement: tag => new Element(tag.toUpperCase()), addEventListener() {} };
+  const window = { addEventListener: (name, callback) => events.set(name, callback) };
+  window.top = window;
+  if (titleBar) {
+    window.matchMedia = () => titleBar.forcedColors;
+    window.getComputedStyle = () => ({
+      getPropertyValue: prop => (body.classList.contains('dark') ? titleBar.dark : titleBar.light)[prop] || '',
+    });
+    body.className = titleBar.bodyClass;
+  }
+  const raw = () => typeof external === 'string' ? external : JSON.stringify(external ?? {});
   const context = vm.createContext({
     document, Element, Node: { TEXT_NODE: 3, ELEMENT_NODE: 1, DOCUMENT_FRAGMENT_NODE: 11 },
     MutationObserver: class {
       constructor(callback) { this.callback = callback; observers.push(this); }
-      observe(root) { this.root = root; }
+      observe(root, options) { this.root = root; this.options = options; }
     },
     console: { warn() {}, error(...args) { throw new Error(args.map(String).join(' ')); } },
-    window: { addEventListener: (name, callback) => events.set(name, callback) },
+    window,
     setTimeout: callback => { timers.set(++nextTimer, callback); return nextTimer; },
     clearTimeout: id => timers.delete(id),
     require: name => {
-      if (sandboxed) throw new Error('preload fs unavailable');
-      if (name === 'fs') return mockFs;
-      if (name === 'os') return { homedir: () => '/audit-home' };
-      return require(name);
+      if (sandboxed || name !== 'electron') throw new Error('module unavailable');
+      return { ipcRenderer: { invoke(channel, ...args) {
+        if (channel === 'window:set-title-bar-overlay' && titleBar) {
+          titleBar.calls.push(args);
+          return Promise.resolve();
+        }
+        assert.equal(channel, 'agzh:dictionary');
+        reads++;
+        return Promise.resolve(args[0] === fileRevision ? null : { revision: fileRevision, contents: raw() });
+      } } };
     },
   });
-  vm.runInContext(prefix + '\n\n' + source, context);
+  vm.runInContext(prefix + '\n\n' + code, context);
+  context.api.applyExternalDictionary(raw());
   return {
-    ...context.api, body, Element, observers, timers, original: context.original,
+    ...context.api, body, head, documentElement, Element, observers, timers, original: context.original,
     text(value, parent = body) { return parent.append({ nodeType: 3, nodeValue: value, getRootNode() { return this.parentElement.getRootNode(); } }); },
-    setExternal(value) { external = value; context.api.loadExternalDict(); },
-    fileEvent(value, kind = 'change') { external = value; watchCallback(kind, 'zh-CN.json'); },
+    setExternal(value) { external = value; context.api.applyExternalDictionary(raw()); },
+    editFile(value) { external = value; fileRevision++; },
     flush() { const callbacks = [...timers.values()]; timers.clear(); callbacks.forEach(fn => fn()); },
     unload() { events.get('unload')(); },
-    get watchedPath() { return watchedPath; },
-    get closed() { return closed; },
+    get reads() { return reads; },
   };
 }
+
+test('translates delete-project messages rendered whole or in separate text nodes', () => {
+  const h = harness();
+  assert.equal(h.translateString('Are you sure you want to delete the project oma?'), '您确定要删除项目 oma 吗？');
+  assert.equal(h.translateString('This will permanently delete 2 active conversations within it.'),
+    '这将永久删除该项目中的 2 个活跃对话。');
+
+  const confirmation = h.body.append(new h.Element('P'));
+  const question = h.text('Are you sure you want to delete the ', confirmation);
+  const type = h.text('project', confirmation);
+  const nameSpace = h.text(' ', confirmation);
+  const project = h.text('Settings', confirmation.append(new h.Element('STRONG')));
+  const questionMark = h.text('?', confirmation);
+  h.translateNode(confirmation);
+  assert.equal([question, type, nameSpace, project, questionMark].map(node => node.nodeValue).join(''),
+    '您确定要删除项目 Settings？');
+
+  const paragraph = h.body.append(new h.Element('P'));
+  const prefix = h.text('This will permanently delete ', paragraph);
+  const count = h.text('1 active conversation', paragraph.append(new h.Element('STRONG')));
+  const space = h.text(' ', paragraph);
+  const suffix = h.text('within it.', paragraph);
+  h.translateNode(paragraph);
+  assert.equal(prefix.nodeValue, '这将永久删除该项目中的 ');
+  assert.equal(count.nodeValue, '1 个活跃对话');
+  assert.equal(space.nodeValue, '');
+  assert.equal(suffix.nodeValue, '。');
+});
 
 test('generated injection compiles and uses calibrated JSON when fs is unavailable', () => {
   const h = harness(null, true);
@@ -88,11 +133,149 @@ test('generated injection compiles and uses calibrated JSON when fs is unavailab
   assert.equal(h.translateString('hasOwnProperty'), 'hasOwnProperty');
 });
 
+test('home and composer settings labels translate while selected project names stay intact', () => {
+  const h = harness();
+  const greeting = h.text("Good to see you, 林$&. What's next?");
+  const age = h.text('3d');
+  const section = h.text('Input Box');
+  const sendHelp = h.text('Choose which key sends a message in the chat composer.');
+  const selector = h.body.append(new h.Element('BUTTON', { 'data-testid': 'project-selector-trigger' }));
+  const label = h.text('No Project', selector.append(new h.Element('SPAN')));
+
+  h.translateNode(h.body);
+  assert.equal(greeting.nodeValue, '很高兴见到你，林$&。接下来想做什么？');
+  assert.equal(age.nodeValue, '3 天前');
+  assert.equal(section.nodeValue, '输入框');
+  assert.equal(sendHelp.nodeValue, '选择在对话输入框中按哪个键发送消息。');
+  assert.equal(label.nodeValue, '无项目');
+
+  h.startObserver();
+  for (const [original, expected] of [['Settings', 'Settings'], ['No Project', '无项目']]) {
+    label.nodeValue = original;
+    h.observers[0].callback([{ type: 'characterData', target: label }]);
+    assert.equal(label.nodeValue, expected);
+  }
+});
+
+test('model usage translates compact quota labels and both percentage text layouts', () => {
+  const h = harness();
+  assert.equal(h.translateString('5h limit'), '5 小时限额');
+  assert.equal(h.translateString('Weekly limit, resets in 6d 7h'), '每周限额，6 天 7 小时后重置');
+  assert.equal(h.translateString('69% left'), '剩余 69%');
+  const percentage = h.body.append(new h.Element('SPAN'));
+  h.text('69', percentage);
+  h.text('% left', percentage);
+  h.translateNode(h.body);
+  assert.equal(percentage.childNodes.map(node => node.nodeValue).join(''), '69% 剩余');
+});
+
+test('quota messages translate the reset countdown', () => {
+  const h = harness();
+  assert.equal(h.translateString('You have used some of your weekly limit, it will fully refresh in 6 days, 22 hours.'),
+    '您已消耗了部分每周额度，将在 6 天 22 小时 后完全重置刷新。');
+  assert.equal(h.translateString('You have used some of your 5-hour limit, it will fully refresh in 3 hours, 51 minutes.'),
+    '您已消耗了部分 5 小时额度，将在 3 小时 51 分钟 后完全重置刷新。');
+  assert.equal(h.translateString('You have hit your weekly limit, it will refresh in 1 day, 1 hour.'),
+    '您已达到每周上限，将在 1 天 1 小时 后重置刷新。');
+  assert.equal(h.translateString('You have hit your 5-hour limit, it will refresh in 1 minute, 2 seconds.'),
+    '您已达到 5 小时上限，将在 1 分钟 2 秒 后重置刷新。');
+});
+
+test('automation empty state translates split text and model effort options stay in English', () => {
+  const h = harness();
+  const empty = h.body.append(new h.Element('DIV', { 'data-testid': 'sidecar-list-empty' }));
+  const heading = empty.append(new h.Element('P'));
+  const parts = ['No ', 'automations', ' yet'].map(text => h.text(text, heading));
+  const description = h.text(
+    "Run a prompt on a schedule, like a morning summary of yesterday's changes. Runs show up here.",
+    empty.append(new h.Element('P')),
+  );
+  for (const name of ['Low', 'Medium', 'High', 'Extra High']) {
+    for (const id of ['model-selector-effort-option', 'orchestrator-picker-effort']) {
+      const option = h.body.append(new h.Element('SPAN', { 'data-testid': id }));
+      const label = h.text(name, option);
+      h.translateNode(option);
+      assert.equal(label.nodeValue, name);
+    }
+  }
+  const picker = h.body.append(new h.Element('DIV', { 'data-testid': 'orchestrator-picker-row' }));
+  const pickerContent = picker.append(new h.Element('SPAN'));
+  const pickerEffort = h.text('Medium', pickerContent.append(new h.Element('SPAN')));
+  const model = h.body.append(new h.Element('DIV'));
+  const modelName = model.append(new h.Element('SPAN', { 'data-testid': 'model-selector-effort-group' }));
+  const modelEffort = h.text('Medium', model.append(new h.Element('SPAN')));
+  modelEffort.parentElement.previousElementSibling = modelName;
+  const trigger = h.body.append(new h.Element('BUTTON', { 'data-testid': 'model-selector-trigger' }));
+  const triggerEffort = h.text('High', trigger.append(new h.Element('SPAN')).append(new h.Element('SPAN')));
+  const settingsEfforts = ['orchestrator-model', 'orchestrator-executor-model'].map(id => {
+    const setting = h.body.append(new h.Element('DIV', { 'data-testid': id }));
+    const button = setting.append(new h.Element('DIV')).append(new h.Element('BUTTON'));
+    return h.text('High', button.append(new h.Element('SPAN')).append(new h.Element('SPAN')));
+  });
+  const combinedName = h.text('GPT-OSS 120B (Medium)');
+  const unrelated = h.text('High');
+  h.translateNode(h.body);
+  assert.equal(parts.map(part => part.nodeValue).join(''), '暂无自动化任务');
+  assert.equal(description.nodeValue, '可以设置提示词按计划运行，例如每天早上汇总昨天的改动。运行记录会显示在这里。');
+  assert.equal(unrelated.nodeValue, '高');
+  assert.equal(pickerEffort.nodeValue, 'Medium');
+  assert.equal(modelEffort.nodeValue, 'Medium');
+  assert.equal(triggerEffort.nodeValue, 'High');
+  assert.deepEqual(settingsEfforts.map(label => label.nodeValue), ['High', 'High']);
+  assert.equal(combinedName.nodeValue, 'GPT-OSS 120B (Medium)');
+});
+
 test('injection is isolated from semicolon-free preload expressions', () => {
   for (const prefix of ['globalThis.original = 1', 'globalThis.original = (() => 1)()']) {
     const h = harness(null, true, prefix);
     assert.equal(h.original, 1);
     assert.equal(h.translateString('Settings'), bundle.Settings);
+  }
+});
+
+test('reading theme installs the bundled stylesheet only when enabled', () => {
+  const regular = harness();
+  assert.equal(regular.documentElement.getAttribute('data-agzh-reading-theme'), null);
+  assert.equal(regular.head.childNodes.length, 0);
+
+  const themed = harness(null, false, '', buildSource('warm'));
+  assert.equal(themed.documentElement.getAttribute('data-agzh-reading-theme'), 'warm');
+  assert.equal(themed.head.childNodes.length, 1);
+  assert.equal(themed.head.childNodes[0].id, 'agzh-reading-style');
+  assert.equal(themed.head.childNodes[0].textContent,
+    fs.readFileSync(path.join(__dirname, '../dicts/reading.css'), 'utf8').replace(/\r\n/g, '\n'));
+  assert.equal(themed.translateString('Settings'), bundle.Settings);
+});
+
+test('reading theme updates the native buttons on appearance changes and clears them in forced colors', () => {
+  for (const theme of ['warm', 'slate']) {
+    const css = fs.readFileSync(path.join(__dirname, '../dicts/reading.css'), 'utf8');
+    const palette = selector => Object.fromEntries(
+      Array.from(css.split(selector + ' {')[1].split('}')[0].matchAll(/(--agzh-[\w-]+): (#[\da-f]+);/g),
+        ([, prop, value]) => [prop, value]));
+    const selector = `:root[data-agzh-reading-theme="${theme}"]`;
+    const forcedColors = { matches: false, addEventListener(_, callback) { this.change = callback; } };
+    const titleBar = { light: palette(selector), dark: palette(selector + ' body.dark'),
+      forcedColors, calls: [], bodyClass: '' };
+    const h = harness(null, false, '', buildSource(theme, true), titleBar);
+    const update = h.observers.find(o => o.root === h.body && o.options.attributeFilter?.includes('class')
+      && !o.options.childList).callback;
+    assert.equal(titleBar.calls.length, 0);
+    h.body.className = 'theme-standalone';
+    update();
+    h.body.className += ' dark';
+    update();
+    update();
+    forcedColors.matches = true;
+    forcedColors.change();
+    forcedColors.matches = false;
+    forcedColors.change();
+    assert.deepEqual(JSON.parse(JSON.stringify(titleBar.calls)), [
+      [{ color: titleBar.light['--agzh-sidebar'], symbolColor: titleBar.light['--agzh-text'] }, true],
+      [{ color: titleBar.dark['--agzh-sidebar'], symbolColor: titleBar.dark['--agzh-text'] }, true],
+      [{ color: '#131313', symbolColor: '#FAFAFA' }, null],
+      [{ color: titleBar.dark['--agzh-sidebar'], symbolColor: titleBar.dark['--agzh-text'] }, true],
+    ]);
   }
 });
 
@@ -228,6 +411,30 @@ test('empty data markers also protect user content', () => {
   }
 });
 
+test('breadcrumb segments preserve project and conversation names that match dictionary keys', () => {
+  const h = harness();
+  const project = h.body.append(new h.Element('SPAN', { 'data-testid': 'breadcrumb-segment' }));
+  const conversation = h.body.append(new h.Element('SPAN', { 'data-testid': 'breadcrumb-segment' }));
+  const projectName = h.text('Voice', project.append(new h.Element('SPAN')));
+  const conversationName = h.text('Settings', conversation.append(new h.Element('SPAN')));
+  const voiceSetting = h.text('Voice');
+
+  h.translateNode(h.body);
+  assert.equal(projectName.nodeValue, 'Voice');
+  assert.equal(conversationName.nodeValue, 'Settings');
+  assert.equal(voiceSetting.nodeValue, bundle.Voice);
+
+  conversationName.nodeValue = 'Account';
+  h.observers.find(observer => observer.root === h.body).callback([
+    { type: 'characterData', target: conversationName },
+  ]);
+  assert.equal(conversationName.nodeValue, 'Account');
+
+  h.setExternal({ Voice: '自定义音色' });
+  assert.equal(projectName.nodeValue, 'Voice');
+  assert.equal(voiceSetting.nodeValue, '自定义音色');
+});
+
 test('shadow roots are translated on reload and obey host code protection', () => {
   const h = harness(); const host = h.body.append(new h.Element()); const shadow = host.attachShadow();
   const label = h.text('Settings', shadow); h.translateNode(h.body);
@@ -237,13 +444,33 @@ test('shadow roots are translated on reload and obey host code protection', () =
   h.translateNode(protectedLabel); assert.equal(protectedLabel.nodeValue, 'Settings');
 });
 
-test('directory watch coalesces events and survives rename notifications', () => {
+test('sandboxed preload reloads via IPC and stops on unload', async () => {
   const h = harness(); const label = h.text('Settings'); h.translateNode(label);
-  assert.equal(path.basename(h.watchedPath), '.antigravity-zh');
-  h.fileEvent({ Settings: '旧事件' }); h.fileEvent({ Settings: '新事件' }, 'rename');
-  assert.equal(h.timers.size, 1); h.flush(); assert.equal(label.nodeValue, '新事件');
-  h.fileEvent({ Settings: '再次保存' }, 'rename'); h.flush(); assert.equal(label.nodeValue, '再次保存');
-  h.unload(); assert.equal(h.closed, true);
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  await settle();
+  assert.equal(h.reads, 1);
+  h.editFile({ Settings: '新词条' });
+  assert.equal(h.timers.size, 1); h.flush();
+  await settle();
+  assert.equal(label.nodeValue, '新词条');
+  h.flush();
+  await settle();
+  assert.equal(label.nodeValue, '新词条');
+  h.editFile(null); h.flush();
+  await settle();
+  assert.equal(label.nodeValue, bundle.Settings);
+  h.unload(); assert.equal(h.timers.size, 0);
+});
+
+test('direct shadow text changes respect the host protection', () => {
+  const h = harness({ Settings: '新的设置' });
+  const host = h.body.append(new h.Element('DIV', { 'data-testid': 'planner-response-text' }));
+  const shadow = host.attachShadow();
+  const label = { nodeType: 3, nodeValue: 'Settings', parentElement: null, getRootNode: () => shadow };
+  shadow.childNodes.push(label);
+  const observer = h.observers.find(item => item.root === shadow);
+  observer.callback([{ type: 'childList', addedNodes: [label] }, { type: 'characterData', target: label }]);
+  assert.equal(label.nodeValue, 'Settings');
 });
 
 test('observer self notifications are idempotent and roots are not observed twice', () => {
